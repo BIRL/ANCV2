@@ -1,0 +1,39 @@
+# Environment variables
+.env
+.env.*
+!.env.example
+.env.local
+.env.staging
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+
+# IDE (track shared launch config; keep other editor files local)
+.vscode/*
+!.vscode/launch.json
+.idea/
+
+# Logs
+*.log
+*logs
+
+# Data files (large files that shouldn't be in Git)
+*.rdb
+dump.rdb
+
+# Local development
+volumes/
+~Data_Files/
+*Search_Results/
+*processed_data_files/
+*raw_data_files/
+*Fetch_data_from_GDC_For_missing_file/
+fast-api.zip
+__pycache__/
+.env

@@ -1,0 +1,116 @@
+{
+  // Worker compounds also launch a hidden rq-dashboard (127.0.0.1:9181). Redis URL from .env.
+  // Optional: docker compose up redis -d  (same port 6379 as .env.example)
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Backend (FastAPI)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/venv/bin/python",
+      "module": "uvicorn",
+      "args": [
+        "main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--reload"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "internalConsoleOptions": "neverOpen",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}"
+      },
+      "envFile": "${workspaceFolder}/.env",
+      "presentation": {
+        "hidden": true,
+        "group": "ANC",
+        "order": 1
+      }
+    },
+    {
+      "name": "RQ Worker",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/venv/bin/python",
+      "module": "rq.cli",
+      "args": [
+        "worker",
+        "network_construction_queue",
+        "--name",
+        "network_construction_worker",
+        "--with-scheduler"
+      ],
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "internalConsoleOptions": "neverOpen",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}"
+      },
+      "envFile": "${workspaceFolder}/.env",
+      "presentation": {
+        "hidden": true,
+        "group": "ANC",
+        "order": 2
+      }
+    },
+    {
+      "name": "rq-ui",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/venv/bin/python",
+      "program": "${workspaceFolder}/venv/bin/rq-dashboard",
+      "args": ["-b", "127.0.0.1", "-p", "9181"],
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "internalConsoleOptions": "neverOpen",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}"
+      },
+      "envFile": "${workspaceFolder}/.env",
+      "presentation": {
+        "hidden": true,
+        "group": "ANC",
+        "order": 3
+      }
+    },
+    {
+      "name": "Frontend (Nuxt)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm run dev",
+      "cwd": "${workspaceFolder}/frontend",
+      "presentation": {
+        "group": "ANC",
+        "order": 2
+      }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Backend + RQ Worker",
+      "configurations": ["Backend (FastAPI)", "RQ Worker", "rq-ui"],
+      "stopAll": true,
+      "presentation": {
+        "group": "ANC",
+        "order": 0
+      }
+    },
+    {
+      "name": "Full stack (Backend + Frontend + RQ Worker)",
+      "configurations": [
+        "Backend (FastAPI)",
+        "RQ Worker",
+        "rq-ui",
+        "Frontend (Nuxt)"
+      ],
+      "stopAll": true,
+      "presentation": {
+        "group": "ANC",
+        "order": 1
+      }
+    }
+  ]
+}

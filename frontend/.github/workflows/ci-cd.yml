@@ -1,0 +1,54 @@
+name: Deploy Nuxt App on Derwaish-III
+
+on:
+  push:
+    branches:
+      - master
+
+env:
+  WORKING_DIR: C:\inetpub\wwwroot\anc-nuxt\anc-nuxt
+  NODE_ENV: production
+  NODE_VERSION: 18.x
+
+jobs:
+  Deployment:
+    runs-on: self-hosted
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+
+    steps:
+      - name: pull latest code
+        run: |
+          git pull origin master
+
+      - name: start the docker container
+        run: |
+          # Use BuildKit for better caching
+          $env:DOCKER_BUILDKIT = "1"
+          $env:COMPOSE_DOCKER_CLI_BUILD = "1"
+
+          Write-Host "🚀 Starting Docker build..."
+          $startTime = Get-Date
+
+          docker compose up -d --build
+
+          $endTime = Get-Date
+          $duration = $endTime - $startTime
+          Write-Host "✅ Build completed in $($duration.TotalSeconds) seconds"
+
+      - name: wait for application to start
+        run: |
+          Start-Sleep -Seconds 5
+
+      - name: health check
+        run: |
+          try {
+            $response = Invoke-WebRequest -Uri "http://localhost:5000" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+            Write-Host "Application is healthy and responding"
+          }
+          catch {
+            Write-Host "Application is not responding"
+            exit 1
+          }

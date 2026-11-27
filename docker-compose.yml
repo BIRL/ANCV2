@@ -1,0 +1,153 @@
+# ANC stack — ports match .vscode/launch.json: Redis 6379, API 8000, UI 3000, RQ 9181
+# Usage: docker compose up -d
+# Local debug: docker compose up redis -d
+
+x-redis-container-env: &redis-container-env
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_URL: redis://redis:6379/0
+  RQ_REDIS_URL: redis://redis:6379/0
+  RQ_DASHBOARD_REDIS_URL: redis://redis:6379/0
+
+services:
+  redis:
+    container_name: ANC-Redis
+    image: redis:latest
+    ports:
+      - "6379:6379"
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+      - redis-data:/data
+    command: redis-server /usr/local/etc/redis/redis.conf --appendonly yes
+    user: redis
+    restart: unless-stopped
+    networks:
+      - anc-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6379", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  app:
+    container_name: ANC-FastAPI
+    build:
+      context: .
+      dockerfile: Dockerfile
+      cache_from:
+        - anc-app:latest
+      args:
+        BUILDKIT_INLINE_CACHE: 1
+    image: anc-app:latest
+    pull_policy: build
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      <<: *redis-container-env
+    volumes:
+      - ./volumes:/app/volumes
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - anc-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    shm_size: 100GB
+
+  rq-dashboard:
+    container_name: ANC-RQ-Dashboard
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: anc-app:latest
+    pull_policy: build
+    command: rq-dashboard
+    ports:
+      - "9181:9181"
+    env_file:
+      - .env
+    environment:
+      <<: *redis-container-env
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - anc-network
+
+  rq-worker:
+    container_name: ANC-RQ-Worker
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: anc-app:latest
+    pull_policy: build
+    init: true
+    mem_limit: 96g
+    cpus: "12"
+    entrypoint: ["/bin/bash", "/app/scripts/rq_worker_entrypoint.sh"]
+    command:
+      - rq
+      - worker
+      - network_construction_queue
+      - --name
+      - network_construction_worker
+      - --url
+      - redis://redis:6379/0
+      - --with-scheduler
+    env_file:
+      - .env
+    environment:
+      <<: *redis-container-env
+      RQ_WORKER_NAME: network_construction_worker
+    depends_on:
+      redis:
+        condition: service_healthy
+    stop_grace_period: 120s
+    restart: unless-stopped
+    networks:
+      - anc-network
+
+  frontend:
+    container_name: ANC-Nuxt-Frontend
+    build:
+      context: ./frontend
+      dockerfile: dockerfile
+      target: production
+      args:
+        SUPABASE_URL: ${SUPABASE_URL}
+        # Use anon key for Nuxt; fall back to SUPABASE_KEY if ANON not set
+        SUPABASE_KEY: ${SUPABASE_ANON_KEY:-${SUPABASE_KEY}}
+        NUXT_PUBLIC_API_HOST: ${NUXT_PUBLIC_API_HOST}
+    pull_policy: build
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=8192
+      SUPABASE_URL: ${SUPABASE_URL}
+      SUPABASE_KEY: ${SUPABASE_ANON_KEY:-${SUPABASE_KEY}}
+      NUXT_PUBLIC_API_HOST: ${NUXT_PUBLIC_API_HOST}
+    depends_on:
+      - app
+    restart: unless-stopped
+    networks:
+      - anc-network
+
+networks:
+  anc-network:
+    driver: bridge
+
+volumes:
+  redis-data:
+    driver: local

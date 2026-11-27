@@ -1,0 +1,65 @@
+# Multi-stage Dockerfile optimized for high concurrency (500+ users)
+# syntax=docker/dockerfile:1
+FROM node:22-alpine AS builder
+
+# Install security updates and build dependencies
+RUN apk update && apk upgrade --no-cache
+
+# Set working directory
+WORKDIR /app
+
+# Copy package files first for better caching
+COPY package*.json ./
+
+# Install ALL dependencies (including dev dependencies for build)
+# Use npm ci if lock file exists, otherwise npm install
+RUN --mount=type=cache,target=/root/.npm \
+    if [ -f package-lock.json ]; then \
+    echo "🔧 Using npm ci (lock file found - fast install)"; \
+    npm ci --no-audit --no-fund --loglevel=error; \
+    else \
+    echo "📦 Using npm install (no lock file - generating one)"; \
+    npm install --no-audit --no-fund --loglevel=error; \
+    fi
+
+# Copy source code
+COPY . .
+
+# @nuxtjs/supabase reads these during `nuxt build` (not at container start)
+ARG SUPABASE_URL
+ARG SUPABASE_KEY
+ARG NUXT_PUBLIC_API_HOST=http://localhost:8000
+ENV SUPABASE_URL=$SUPABASE_URL
+ENV SUPABASE_KEY=$SUPABASE_KEY
+ENV NUXT_PUBLIC_API_HOST=$NUXT_PUBLIC_API_HOST
+
+# Build the application with production optimizations
+RUN npm run build
+
+# Production stage
+FROM node:22-alpine AS production
+
+# Install security updates and runtime dependencies
+RUN apk update && apk upgrade --no-cache && \
+    rm -rf /var/cache/apk/*
+
+WORKDIR /app
+
+# Copy package files and lock file from builder stage
+COPY --from=builder /app/package*.json ./
+
+# Install only production dependencies - use npm ci if lock file exists, otherwise npm install
+RUN if [ -f package-lock.json ]; then \
+    echo "🔧 Using npm ci for production (lock file found)"; \
+    npm ci --no-audit --no-fund --loglevel=error; \
+    else \
+    echo "📦 Using npm install for production (no lock file found)"; \
+    npm install --only=production --no-audit --no-fund --loglevel=error; \
+    fi
+
+# Copy built application from builder stage
+COPY --from=builder /app/.output ./.output
+
+EXPOSE 3000
+
+CMD ["node", "--max-old-space-size=8192", "--max-semi-space-size=512", "./.output/server/index.mjs"]

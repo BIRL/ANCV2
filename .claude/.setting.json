@@ -1,0 +1,18 @@
+{
+    "permissions": {
+      "deny": [
+        "Read(.env)",
+        "Read(.env.*)",
+        "Read(**/.env*)",
+        "Read(**/migrations/**)",
+        "Edit(**/migrations/**)",
+        "Write(**/migrations/**)",
+        "Read(**/*.sql)",
+        "Edit(**/*.sql)",
+        "Write(**/*.sql)",
+        "Edit(**/*.ts)",
+        "Edit(**/*.js)"
+      ]
+    }
+  }
+  

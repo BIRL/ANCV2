@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# Start Redis (if needed), FastAPI, RQ worker, rq-dashboard, and Nuxt frontend - no debugger.
+# Mirrors .vscode/launch.json's backend compound, with Redis included.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FRONTEND_DIR="${ROOT}/frontend"
+cd "$ROOT"
+
+VENV_PY="${ROOT}/venv/bin/python"
+if [[ ! -x "$VENV_PY" ]]; then
+  echo "error: missing ${VENV_PY} (create the venv first)" >&2
+  export PATH
+  exit 1
+fi
+
+if ! command -v npm >/dev/null 2>&1; then
+  echo "error: npm not found (required for Nuxt frontend)" >&2
+  exit 1
+fi
+if [[ ! -f "${FRONTEND_DIR}/package.json" ]]; then
+  echo "error: missing ${FRONTEND_DIR}/package.json" >&2
+  exit 1
+fi
+if [[ ! -d "${FRONTEND_DIR}/node_modules" ]]; then
+  echo "error: missing ${FRONTEND_DIR}/node_modules (run: cd frontend && npm install)" >&2
+  exit 1
+fi
+
+load_dotenv() {
+  local env_file="$1"
+  [[ -f "$env_file" ]] || return 0
+
+  while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+    export "${key}=${value}"
+  done < <("$VENV_PY" - "$env_file" <<'PY'
+import re
+import sys
+
+env_file = sys.argv[1]
+key_re = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$")
+
+def strip_inline_comment(value: str) -> str:
+    quote = None
+    escaped = False
+    for i, char in enumerate(value):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if char in ("'", '"'):
+            quote = None if quote == char else (char if quote is None else quote)
+            continue
+        if char == "#" and quote is None:
+            return value[:i].rstrip()
+    return value.rstrip()
+
+with open(env_file, encoding="utf-8") as f:
+    for raw_line in f:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+
+        match = key_re.match(raw_line)
+        if not match:
+            continue
+
+        key, value = match.groups()
+        value = strip_inline_comment(value.strip())
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+
+        sys.stdout.write(f"{key}\0{value}\0")
+PY
+  )
+}
+
+load_dotenv "${ROOT}/.env"
+
+REDIS_HOST="${REDIS_HOST:-localhost}"
+REDIS_PORT="${REDIS_PORT:-6379}"
+REDIS_DB="${REDIS_DB:-0}"
+
+resolve_redis_url() {
+  if [[ -n "${RQ_REDIS_URL:-}" ]]; then
+    printf '%s' "$RQ_REDIS_URL"
+  elif [[ -n "${REDIS_URL:-}" ]]; then
+    printf '%s' "$REDIS_URL"
+  else
+    printf 'redis://%s:%s/%s' "$REDIS_HOST" "$REDIS_PORT" "$REDIS_DB"
+  fi
+}
+
+REDIS_URL="$(resolve_redis_url)"
+export REDIS_URL_FOR_SCRIPT="$REDIS_URL"
+
+redis_ping() {
+  REDIS_URL_FOR_SCRIPT="$REDIS_URL" "$VENV_PY" -c "
+import os, sys
+from redis import Redis
+from redis.exceptions import RedisError
+
+u = os.environ.get('REDIS_URL_FOR_SCRIPT', '').strip()
+if not u:
+    sys.exit(1)
+try:
+    Redis.from_url(u, socket_connect_timeout=2).ping()
+except RedisError:
+    sys.exit(1)
+" >/dev/null 2>&1
+}
+
+flush_redis_db() {
+  REDIS_URL_FOR_SCRIPT="$REDIS_URL" "$VENV_PY" -c "
+import os
+from redis import Redis
+
+u = os.environ['REDIS_URL_FOR_SCRIPT'].strip()
+Redis.from_url(u, socket_connect_timeout=5).flushdb()
+"
+}
+
+ensure_redis() {
+  if redis_ping; then
+    echo "Redis OK (${REDIS_URL})"
+    return 0
+  fi
+
+  local h="${REDIS_HOST,,}"
+  h="${h//\"/}"
+  if [[ "$h" != "localhost" && "$h" != "127.0.0.1" ]]; then
+    echo "error: cannot reach Redis at ${REDIS_URL} (set REDIS_HOST to localhost or start Redis remotely)" >&2
+    exit 1
+  fi
+
+  echo "Redis not reachable; starting a local broker on port ${REDIS_PORT}..."
+  local port="${REDIS_PORT//\"/}"
+  local redis_data_dir="${ANC_REDIS_DATA_DIR:-/tmp/anc-pipeline-redis}"
+
+  if command -v redis-server >/dev/null 2>&1; then
+    mkdir -p "$redis_data_dir"
+    start_service "Redis (localhost:${port})" \
+      redis-server --port "$port" --dir "$redis_data_dir" --save "" --appendonly yes
+  elif command -v docker >/dev/null 2>&1; then
+    local cname="${ANC_REDIS_CONTAINER:-anc-pipeline-redis-local}"
+    docker rm -f "$cname" >/dev/null 2>&1 || true
+    docker run -d --name "$cname" -p "${port}:6379" redis:latest \
+      redis-server --appendonly yes --save "" >/dev/null
+    REDIS_CONTAINER_STARTED="$cname"
+  else
+    echo "error: install redis-server or Docker, or start Redis yourself and retry." >&2
+    exit 1
+  fi
+
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if redis_ping; then
+      echo "Redis OK (${REDIS_URL})"
+      return 0
+    fi
+    sleep 0.5
+  done
+
+  echo "error: Redis did not become ready at ${REDIS_URL}" >&2
+  exit 1
+}
+
+APP_HOST="${ANC_APP_HOST:-0.0.0.0}"
+APP_PORT="${ANC_APP_PORT:-8000}"
+APP_RELOAD="${ANC_APP_RELOAD:-true}"
+RQ_DASHBOARD_HOST="${RQ_DASHBOARD_HOST:-127.0.0.1}"
+RQ_DASHBOARD_PORT="${RQ_DASHBOARD_PORT:-9181}"
+NUXT_DEV_PORT="${ANC_NUXT_PORT:-3000}"
+
+PIDS=()
+NAMES=()
+REDIS_CONTAINER_STARTED=""
+cleanup() {
+  local pid
+  for pid in "${PIDS[@]}"; do
+    if kill -0 "$pid" >/dev/null 2>&1; then
+      kill "$pid" >/dev/null 2>&1 || true
+    fi
+  done
+  if [[ -n "$REDIS_CONTAINER_STARTED" ]] && command -v docker >/dev/null 2>&1; then
+    docker rm -f "$REDIS_CONTAINER_STARTED" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+start_service() {
+  local name="$1"
+  shift
+
+  echo "Starting ${name}..."
+  "$@" &
+  PIDS+=("$!")
+  NAMES+=("$name")
+}
+
+ensure_redis
+echo "Flushing Redis DB (${REDIS_URL})..."
+flush_redis_db
+
+export PYTHONPATH="${ROOT}"
+
+RQ_URL="$REDIS_URL"
+UVICORN_ARGS=(main:app --host "$APP_HOST" --port "$APP_PORT")
+if [[ "${APP_RELOAD,,}" == "true" || "${APP_RELOAD}" == "1" || "${APP_RELOAD,,}" == "yes" ]]; then
+  UVICORN_ARGS+=(--reload)
+fi
+
+start_service "FastAPI (http://${APP_HOST}:${APP_PORT})" \
+  "$VENV_PY" -m uvicorn "${UVICORN_ARGS[@]}"
+
+start_service "RQ worker (${RQ_URL})" \
+  "$VENV_PY" -m rq.cli worker network_construction_queue \
+  --name network_construction_worker \
+  --url "$RQ_URL" \
+  --with-scheduler
+
+export RQ_DASHBOARD_REDIS_URL="${RQ_DASHBOARD_REDIS_URL:-$RQ_URL}"
+start_service "RQ dashboard (http://${RQ_DASHBOARD_HOST}:${RQ_DASHBOARD_PORT})" \
+  "${ROOT}/venv/bin/rq-dashboard" \
+  -b "$RQ_DASHBOARD_HOST" \
+  -p "$RQ_DASHBOARD_PORT"
+
+start_service "Nuxt frontend (http://127.0.0.1:${NUXT_DEV_PORT})" \
+  bash -c "cd \"${FRONTEND_DIR}\" && exec npm run dev -- --port ${NUXT_DEV_PORT}"
+
+echo
+echo "All services started. Press Ctrl+C to stop."
+echo
+
+wait -n "${PIDS[@]}"

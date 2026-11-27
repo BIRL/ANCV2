@@ -1,0 +1,142 @@
+# =============================================================================
+# ANC pipeline — deploy jobs (shell runners on each physical machine)
+# =============================================================================
+#
+# How it works:
+#   Each job runs ON the machine whose runner tag matches (localhost deploy).
+#   Jobs pull code into DEPLOY_DIR, then restart Ray or Docker Compose.
+#
+# Runners (register in GitLab with these tags):
+#   anc-ray-head    → Ray head (10.115.78.115)
+#   anc-ray-worker  → Ray worker (10.115.78.116)
+#   anc-main        → ANC-Main app (FastAPI, Redis, RQ, Nuxt)
+#
+# Sequence (enforced by stages + needs — see below):
+#   1. deploy_ray_head      stage: ray-head
+#   2. deploy_ray_worker    stage: ray-worker   (blocked until step 1 succeeds)
+#   3. deploy_anc_main      stage: anc-main     (blocked until step 2 succeeds)
+#
+# Trigger: merge or push to main → full chain runs automatically in order.
+#
+# One-time host setup: gitlab-ci-scripts/README.md, gitlab-ci-scripts/runners/RUNNER_SETUP.md
+# =============================================================================
+
+# Stages run top-to-bottom. Later stages start only after the previous stage finishes.
+stages:
+  - ray-head
+  - ray-worker
+  - anc-main
+
+# -----------------------------------------------------------------------------
+# Variables — single source of truth (no GitLab UI variables required).
+# -----------------------------------------------------------------------------
+variables:
+  DEPLOY_DIR: "/home/umer_sultan/repos/anc-pipeline-fastapi"
+  DEPLOY_BRANCH: "main"
+  GIT_DEPLOY_HOST: "gitlab.cancerlogics.com"
+  RAY_GCS_PORT: "6381"
+  RAY_HEAD_IP: "10.115.78.115"
+  RAY_WORKER_IP: "10.115.78.116"
+
+# -----------------------------------------------------------------------------
+# Only run deploy pipelines for commits on main (e.g. after merge).
+# -----------------------------------------------------------------------------
+.deploy_on_main:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - when: never
+
+# -----------------------------------------------------------------------------
+# Hidden template: .deploy_before — git clone exists on host
+# -----------------------------------------------------------------------------
+.deploy_before:
+  before_script:
+    - |
+      set -e
+      if [ -z "${DEPLOY_DIR}" ]; then
+        echo "ERROR: DEPLOY_DIR is empty — set it in .gitlab-ci.yml variables"
+        exit 1
+      fi
+      if [ ! -d "${DEPLOY_DIR}/.git" ]; then
+        echo "ERROR: ${DEPLOY_DIR} is not a git clone on this host"
+        exit 1
+      fi
+      git config --global --add safe.directory "${DEPLOY_DIR}"
+
+# -----------------------------------------------------------------------------
+# Hidden template: .deploy_git_sync — git pull into DEPLOY_DIR
+# -----------------------------------------------------------------------------
+.deploy_git_sync:
+  script:
+    - |
+      set -e
+      cd "${DEPLOY_DIR}"
+      GIT_HOST="${GIT_DEPLOY_HOST:-${CI_SERVER_HOST}}"
+      GIT_URL="https://gitlab-ci-token:${CI_JOB_TOKEN}@${GIT_HOST}/${CI_PROJECT_PATH}.git"
+      echo "Syncing ${DEPLOY_BRANCH} from ${GIT_HOST}..."
+      git fetch "${GIT_URL}" "${DEPLOY_BRANCH}"
+      git checkout "${DEPLOY_BRANCH}"
+      git reset --hard "FETCH_HEAD"
+
+# -----------------------------------------------------------------------------
+# Hidden template: .deploy_ray_before — git clone + venv/bin/ray on Ray hosts
+# -----------------------------------------------------------------------------
+.deploy_ray_before:
+  extends: .deploy_before
+  before_script:
+    - |
+      set -e
+      if [ -z "${DEPLOY_DIR}" ]; then
+        echo "ERROR: DEPLOY_DIR is empty — set it in .gitlab-ci.yml variables"
+        exit 1
+      fi
+      if [ ! -d "${DEPLOY_DIR}/.git" ]; then
+        echo "ERROR: ${DEPLOY_DIR} is not a git clone on this host"
+        exit 1
+      fi
+      if [ ! -x "${DEPLOY_DIR}/venv/bin/ray" ]; then
+        echo "ERROR: ${DEPLOY_DIR}/venv/bin/ray missing — run: bash gitlab-ci-scripts/ray/install-venv.sh"
+        exit 1
+      fi
+      git config --global --add safe.directory "${DEPLOY_DIR}"
+
+# =============================================================================
+# Job 1 — Ray head
+# =============================================================================
+deploy_ray_head:
+  stage: ray-head
+  tags: [anc-ray-head]
+  extends:
+    - .deploy_ray_before
+    - .deploy_on_main
+  script:
+    - !reference [.deploy_git_sync, script]
+    - bash "${DEPLOY_DIR}/gitlab-ci-scripts/ray/start-head.sh"
+
+# =============================================================================
+# Job 2 — Ray worker (after head succeeds)
+# =============================================================================
+deploy_ray_worker:
+  stage: ray-worker
+  tags: [anc-ray-worker]
+  needs: [deploy_ray_head]
+  extends:
+    - .deploy_ray_before
+    - .deploy_on_main
+  script:
+    - !reference [.deploy_git_sync, script]
+    - bash "${DEPLOY_DIR}/gitlab-ci-scripts/ray/start-worker.sh"
+
+# =============================================================================
+# Job 3 — ANC-Main app stack (after worker succeeds)
+# =============================================================================
+deploy_anc_main:
+  stage: anc-main
+  tags: [anc-main]
+  needs: [deploy_ray_worker]
+  extends:
+    - .deploy_before
+    - .deploy_on_main
+  script:
+    - !reference [.deploy_git_sync, script]
+    - bash "${DEPLOY_DIR}/gitlab-ci-scripts/anc-main/deploy.sh"

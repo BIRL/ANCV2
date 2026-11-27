@@ -1,0 +1,60 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ master ]
+
+env:
+  WORKING_DIR: 'C:\inetpub\wwwroot\anc-pipeline-fastAPI\ANC-Pipline'
+  DOCKER_BUILDKIT: 1  # Enable BuildKit for better caching
+  COMPOSE_DOCKER_CLI_BUILD: 1  # Use Docker CLI for builds with BuildKit
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    
+    steps:
+    # - name: Set up Docker Buildx
+    #   uses: docker/setup-buildx-action@v3
+      
+    # - name: Cache Docker layers
+    #   uses: actions/cache@v3
+    #   with:
+    #     path: /tmp/.buildx-cache
+    #     key: ${{ runner.os }}-buildx-${{ github.sha }}
+    #     restore-keys: |
+    #       ${{ runner.os }}-buildx-
+          
+    - name: Navigate to repository directory
+      run: |
+        cd "$env:WORKING_DIR"
+        echo "Current directory: $(Get-Location)"
+        git status
+    
+    - name: Pull latest changes
+      run: |
+        cd "$env:WORKING_DIR"
+        git pull origin master
+    
+    - name: Build and start containers with optimizations
+      run: |
+        cd "$env:WORKING_DIR"
+        
+        # Stop only running containers without removing volumes to speed up restart
+        docker-compose stop
+        
+        # Use parallel builds and cache options
+        docker-compose build --parallel --build-arg BUILDKIT_INLINE_CACHE=1
+        
+        # Start containers in detached mode with reduced logging
+        docker-compose up -d --remove-orphans
+    
+    - name: Check container status
+      run: |
+        cd "$env:WORKING_DIR"
+        docker-compose ps
+        
+    - name: Clean up unused Docker resources
+      run: |
+        # Only run cleanup if deployment was successful
+        docker system prune -f --filter "until=24h"  # Only remove resources older than 24h 

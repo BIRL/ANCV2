@@ -1,0 +1,7 @@
+the flow for performing DEGs analysis
+
+extract tsv from folder - folders are kept in z-drive
+extracted folder are kept in z-drive
+processing tsv for meta deta file and counts data - process patient files to generate counts data file
+performing DEGs analysis - performs differential gene analysis on gene set
+GDC_DEGs_nodes_extraction - processes DEGs file - has API endpoint

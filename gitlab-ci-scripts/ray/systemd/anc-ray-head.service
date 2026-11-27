@@ -1,0 +1,22 @@
+[Unit]
+Description=ANC Ray head (auto-start on boot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=umer_sultan
+Group=umer_sultan
+# Allow raise-ulimits.sh / ray to use the highest limits systemd permits
+LimitNOFILE=infinity
+LimitMEMLOCK=infinity
+LimitSTACK=infinity
+EnvironmentFile=/etc/anc-ray/head.env
+WorkingDirectory=/home/umer_sultan/repos/anc-pipeline-fastapi
+ExecStart=/home/umer_sultan/repos/anc-pipeline-fastapi/gitlab-ci-scripts/ray/start-head.sh
+ExecStop=/bin/bash -c 'source ${DEPLOY_DIR}/venv/bin/activate && ray stop || true'
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

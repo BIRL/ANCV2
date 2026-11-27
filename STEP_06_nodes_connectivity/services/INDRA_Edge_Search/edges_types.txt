@@ -1,0 +1,14 @@
+complex
+activeform
+ubiquitination
+decreaseamount
+gtpactivation
+methylation
+gef
+acetylation
+activation
+inhibition
+gap
+conversion
+phosphorylation
+increaseamount
