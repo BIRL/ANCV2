@@ -1,0 +1,18 @@
+[Unit]
+Description=ANC FastAPI backend
+After=network-online.target docker.service anc-ray-head.service
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+WorkingDirectory=@ANC_DIR@
+Environment=PATH=@PY_ENV@/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+LimitNOFILE=65536
+# No --reload in deployment. 0.0.0.0 because users' browsers call the API directly.
+ExecStart=@PY_ENV@/bin/uvicorn main:app --host 0.0.0.0 --port @API_PORT@ --workers @API_WORKERS@
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

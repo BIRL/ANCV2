@@ -1,0 +1,20 @@
+[Unit]
+Description=ANC Nuxt frontend
+After=network-online.target anc-api.service
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+WorkingDirectory=@ANC_DIR@/frontend
+# Written by deploy.sh: SUPABASE_URL, the anon key and NUXT_PUBLIC_API_HOST only.
+EnvironmentFile=@ANC_DIR@/frontend/.env
+Environment=NODE_ENV=production
+Environment=NITRO_HOST=0.0.0.0
+Environment=NITRO_PORT=@FRONTEND_PORT@
+Environment=NODE_OPTIONS=--max-old-space-size=8192
+ExecStart=@NODE_BIN@/node .output/server/index.mjs
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
