@@ -1,0 +1,32 @@
+name: Deploy to GPU server (v2)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:   # adds a "Run workflow" button on the Actions tab
+
+# Never run two deploys at once. A second push waits for the first deploy.
+concurrency:
+  group: deploy-gpu-server
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Runs on the self-hosted runner installed on the GPU server.
+    runs-on: [self-hosted, linux, anc-gpu]
+    # The deploy waits for a running pipeline job to finish, so allow plenty of time.
+    timeout-minutes: 240
+    steps:
+      - name: Check out the pushed code
+        uses: actions/checkout@v4
+
+      - name: Deploy
+        run: bash deploy/deploy.sh "$GITHUB_WORKSPACE"
+
+      - name: Show recent service logs (only if the deploy failed)
+        if: failure()
+        run: |
+          for s in anc-ray-head anc-rq-worker anc-api anc-frontend; do
+            echo "===== $s"
+            journalctl -u "$s" -n 40 --no-pager || true
+          done

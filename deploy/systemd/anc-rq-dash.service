@@ -1,0 +1,15 @@
+[Unit]
+Description=ANC RQ dashboard (localhost only, use an SSH tunnel)
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+WorkingDirectory=@ANC_DIR@
+Environment=PATH=@PY_ENV@/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@PY_ENV@/bin/rq-dashboard --redis-url @REDIS_URL@ --bind 127.0.0.1 --port @RQ_DASH_PORT@
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

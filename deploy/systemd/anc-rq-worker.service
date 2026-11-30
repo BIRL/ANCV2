@@ -1,0 +1,32 @@
+[Unit]
+Description=ANC RQ worker (network_construction_queue)
+After=anc-ray-head.service docker.service network-online.target
+Requires=anc-ray-head.service
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+WorkingDirectory=@ANC_DIR@
+Environment=PATH=@PY_ENV@/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+# If the DEG steps need R, uncomment and point these at your R install:
+#Environment=R_HOME=/home/administrator/anaconda3/envs/anc-r/lib/R
+#Environment=LD_LIBRARY_PATH=/home/administrator/anaconda3/envs/anc-r/lib
+LimitNOFILE=65536
+# A runaway job kills this service, not the whole server (same idea as v1's mem_limit).
+MemoryMax=96G
+# Remove a ghost registration left by a crash or reboot.
+ExecStartPre=@PY_ENV@/bin/python -m utilities.rq_worker_cleanup --name @WORKER_NAME@ --url @REDIS_URL@
+ExecStart=@PY_ENV@/bin/rq worker network_construction_queue \
+  --name @WORKER_NAME@ \
+  --with-scheduler \
+  --url @REDIS_URL@ \
+  --path @ANC_DIR@
+# Stop = SIGTERM to the worker only. RQ then finishes the running job before exiting.
+KillMode=mixed
+TimeoutStopSec=@WORKER_STOP_TIMEOUT@
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
