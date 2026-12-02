@@ -741,6 +741,8 @@ watch(
         <h1 class="text-2xl sm:text-3xl font-bold mb-2 sm:mb-4">
           Create Network
         </h1>
+        <!-- Flowchart view switch: renders nothing unless NUXT_PUBLIC_ENABLE_FLOW_BUILDER=true -->
+        <NetworkFlowViewToggle current="classic" class="mb-4 self-start" />
 
         <!-- Progress Bar - Spans across both sections -->
         <StepProgressBar

@@ -7,6 +7,9 @@ export default defineNuxtConfig({
     public: {
       // Default API host (can be overridden by .env files)
       NUXT_PUBLIC_API_HOST: process.env.NUXT_PUBLIC_API_HOST || 'http://localhost:8000',
+      // Feature flag for the flowchart view of Create Network (/createNetworkFlow).
+      // Turn on with NUXT_PUBLIC_ENABLE_FLOW_BUILDER=true
+      enableFlowBuilder: false,
     },
   },
 
