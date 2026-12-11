@@ -36,9 +36,9 @@ export interface PipelineStepDef {
 
 export const SOURCE_GROUP_ID = "node-sources";
 export const SOURCE_GROUP_POSITION = { x: 290, y: 0 };
-export const SOURCE_GROUP_SIZE = { width: 290, height: 560 };
+export const SOURCE_GROUP_SIZE = { width: 290, height: 650 };
 
-const sourceY = (index: number) => 56 + index * 70;
+const sourceY = (index: number) => 56 + index * 82;
 
 export const PIPELINE_STEPS: PipelineStepDef[] = [
   {
@@ -47,14 +47,14 @@ export const PIPELINE_STEPS: PipelineStepDef[] = [
     shortTitle: "Cancer type",
     skippable: false,
     isOn: (v) => !!v.cancerType,
-    position: { x: 0, y: 238 },
+    position: { x: 0, y: 283 },
   },
   {
     number: 2,
     kind: "source",
     shortTitle: "Differential expression (DEGs)",
     skippable: true,
-    isOn: (v) => !!v.geneExpression?.enabled,
+    isOn: (v) => !!v.geneExpression?.enabled && !!v.geneExpression?.degsProject,
     offValues: {
       "geneExpression.enabled": false,
       "geneExpression.degsProject": "",
@@ -146,7 +146,11 @@ export const PIPELINE_STEPS: PipelineStepDef[] = [
     kind: "refine",
     shortTitle: "Node enrichment",
     skippable: true,
-    isOn: (v) => !!v.nodeEnrichment,
+    isOn: (v) =>
+      !!v.nodeEnrichment &&
+      !!v.enrichmentLibraries &&
+      (v.enrichmentLibraryFiles?.length ?? 0) > 0 &&
+      (v.nodeSetsToBeEnriched?.length ?? 0) > 0,
     offValues: {
       nodeEnrichment: false,
       enrichmentLibraries: null,
@@ -155,7 +159,7 @@ export const PIPELINE_STEPS: PipelineStepDef[] = [
       maxGeneSetSize: 500,
       nodeSetsToBeEnriched: [],
     },
-    position: { x: 650, y: 80 },
+    position: { x: 650, y: 100 },
   },
   {
     number: 10,
@@ -163,15 +167,18 @@ export const PIPELINE_STEPS: PipelineStepDef[] = [
     shortTitle: "Edge connectivity",
     skippable: false,
     isOn: (v) => !!v.edgeConnectivity,
-    position: { x: 920, y: 238 },
+    position: { x: 920, y: 283 },
   },
   {
     number: 11,
     kind: "core",
     shortTitle: "Boolean modelling",
     skippable: false,
-    isOn: (v) => !!v.booleanModelling,
-    position: { x: 1170, y: 238 },
+    isOn: (v) =>
+      !!v.booleanModelling &&
+      !!v.booleanModellingProject &&
+      !!v.booleanModellingMethod,
+    position: { x: 1170, y: 283 },
   },
   {
     number: 12,
@@ -179,7 +186,7 @@ export const PIPELINE_STEPS: PipelineStepDef[] = [
     shortTitle: "Contact information",
     skippable: false,
     isOn: (v) => !!v.userEmail,
-    position: { x: 1420, y: 238 },
+    position: { x: 1420, y: 283 },
   },
   {
     number: 13,
@@ -187,7 +194,7 @@ export const PIPELINE_STEPS: PipelineStepDef[] = [
     shortTitle: "Review & submit",
     skippable: false,
     isOn: () => false,
-    position: { x: 1670, y: 238 },
+    position: { x: 1670, y: 283 },
   },
 ];
 
@@ -212,7 +219,7 @@ export const getSubmitBlockers = (values: CreateNetworkFormType): string[] => {
   if (countActiveSources(values) === 0)
     blockers.push("Turn on at least one node source (steps 2-8).");
   if (!values.edgeConnectivity) blockers.push("Edge connectivity must be on.");
-  if (!values.booleanModelling)
+  if (!getPipelineStep(11)?.isOn(values))
     blockers.push("Configure Boolean modelling (step 11).");
   if (!values.userEmail) blockers.push("Add a contact email (step 12).");
   return blockers;

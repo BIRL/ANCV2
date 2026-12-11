@@ -1,7 +1,8 @@
 <template>
   <div
     :class="[
-      'rounded-lg border-2 bg-white shadow-sm transition-colors cursor-pointer select-none',
+      'rounded-lg border-2 bg-white shadow-sm transition-colors select-none',
+      data.locked ? 'cursor-default' : 'cursor-pointer',
       data.kind === 'source' ? 'w-[250px] px-3 py-2' : 'w-[210px] px-3 py-3',
       statusStyle.card,
       data.isActive ? 'ring-2 ring-primary ring-offset-2' : '',
@@ -34,6 +35,7 @@
       <Switch
         v-if="data.skippable"
         :checked="data.status === 'on'"
+        :disabled="data.locked"
         :aria-label="`Turn ${data.title} on or off`"
         @click.stop
         @update:checked="onToggle"
@@ -77,6 +79,8 @@ export interface PipelineStepNodeData {
   status: PipelineNodeStatus;
   summary?: string;
   isActive?: boolean;
+  /** True after the job is submitted: the graph becomes read-only. */
+  locked?: boolean;
 }
 
 const props = defineProps<{
@@ -95,7 +99,8 @@ const onToggle = (checked: boolean) => {
 };
 
 const statusLabel = computed(() => {
-  if (props.data.number === 13) return "Final check";
+  if (props.data.number === 13)
+    return props.data.status === "on" ? "Submitted" : "Final check";
   if (props.data.status === "on") return "On";
   if (props.data.status === "todo") return "Needs setup";
   return props.data.skippable ? "Off" : "Not set";
