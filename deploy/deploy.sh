@@ -54,13 +54,17 @@ fi
 
 # Frontend settings: only the public values, taken from the server's .env.
 # Refuses to continue if the "anon" key is really a secret/service key.
-FRONTEND_ENV="$("$PY" - "$ANC_DIR/.env" <<'PY'
-import base64, json, sys
+FRONTEND_ENV="$(ALLOW_NON_ANON_FRONTEND_KEY="${ALLOW_NON_ANON_FRONTEND_KEY:-0}" "$PY" - "$ANC_DIR/.env" <<'PY'
+import base64, json, os, sys
 from dotenv import dotenv_values
 
 env = dotenv_values(sys.argv[1])
 url = env.get("SUPABASE_URL") or ""
+allow_any_key = os.environ.get("ALLOW_NON_ANON_FRONTEND_KEY") == "1"
 anon = env.get("SUPABASE_ANON_KEY") or ""
+if not anon and allow_any_key:
+    # No separate anon key: fall back to the key the backend uses.
+    anon = env.get("SUPABASE_KEY") or ""
 api = env.get("NUXT_PUBLIC_API_HOST") or ""
 missing = [k for k, v in (("SUPABASE_URL", url), ("SUPABASE_ANON_KEY", anon), ("NUXT_PUBLIC_API_HOST", api)) if not v]
 if missing:
@@ -80,13 +84,23 @@ def key_role(key):
 
 role = key_role(anon)
 if role != "anon":
-    sys.exit(f"SUPABASE_ANON_KEY has role '{role}', not 'anon'. Refusing to build it into the public frontend.")
+    if not allow_any_key:
+        sys.exit(f"SUPABASE_ANON_KEY has role '{role}', not 'anon'. Refusing to build it into the public frontend. "
+                 "To accept this risk, set ALLOW_NON_ANON_FRONTEND_KEY=1 in deploy/deploy.conf.")
+    print(f"WARNING: building a Supabase key with role '{role}' into the public frontend "
+          "(ALLOW_NON_ANON_FRONTEND_KEY=1). Every browser that opens the site can read it.", file=sys.stderr)
 if "localhost" in api or "127.0.0.1" in api:
     print(f"WARNING: NUXT_PUBLIC_API_HOST={api} only works for a browser on the server itself.", file=sys.stderr)
 
-for k, v in (("SUPABASE_URL", url), ("SUPABASE_KEY", anon),
-             ("NUXT_PUBLIC_SUPABASE_URL", url), ("NUXT_PUBLIC_SUPABASE_KEY", anon),
-             ("NUXT_PUBLIC_API_HOST", api)):
+out = {"SUPABASE_URL": url, "SUPABASE_KEY": anon,
+       "NUXT_PUBLIC_SUPABASE_URL": url, "NUXT_PUBLIC_SUPABASE_KEY": anon,
+       "NUXT_PUBLIC_API_HOST": api}
+# Every other NUXT_PUBLIC_* setting in .env (feature flags and the like) goes to the frontend too.
+# These are public by design: Nuxt builds them into the browser code.
+for k, v in env.items():
+    if k.startswith("NUXT_PUBLIC_") and k not in out and v is not None:
+        out[k] = v
+for k, v in out.items():
     print(f"{k}={v}")
 PY
 )" || die "Frontend settings in .env are not valid (see message above)."
