@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Union
+import json
 
 import psutil
 
@@ -248,27 +249,56 @@ def get_process_stats() -> Dict[str, Any]:
     }
 
 
-def _emit_start(label: str, *, step_id: Optional[str] = None) -> None:
+def _emit_start(label: str, *, step_id: Optional[str] = None) -> float:
     _active_process_label.set(label)
     _track_peak_memory()
-    _timer_start_time.set(time.time())
+    started = time.time()
+    _timer_start_time.set(started)
     _emit(label, "Started", step_id=step_id)
+    return started
 
+def record_step(step, elapsed_ms, **extra):
+    """Append one timing row. Never let logging break the pipeline."""
+    try:
+        LOG_PATH = os.environ.get("STEP_TIMINGS_PATH",
+                          os.path.expanduser("~/anc/logs/step_timings.jsonl"))
+        row = {"ts": datetime.now(timezone.utc).isoformat(),
+               "step": step, "ms": round(elapsed_ms)}
+        try:
+            from rq import get_current_job
+            job = get_current_job()
+            if job:
+                row["job_id"] = job.id
+                job.meta.setdefault("steps", {})[step] = row["ms"]
+                job.meta["current_step"] = step
+                job.save_meta()
+        except Exception:
+            pass
+        row.update(extra)  # e.g. project_id="TCGA-BRCA", nodes=6182
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    except Exception as e:
+        print(f"[step_timings] not recorded: {e}")
 
-def _emit_complete(label: str, *, step_id: Optional[str] = None, **extras: Any) -> None:
+def _emit_complete(label: str, *, step_id: Optional[str] = None, started: Optional[float] = None, **extras: Any) -> None:
     rss = _track_peak_memory()
-    start = _timer_start_time.get()
+    start = started if started is not None else _timer_start_time.get()
     elapsed_ms = round((time.time() - start) * 1000) if start else 0
     tail = _format_extras(**extras)
     msg = f"Completed in {elapsed_ms}ms | memory usage at {rss} MB"
     if tail:
         msg = f"{msg} | {tail}"
     _emit(label, msg, step_id=step_id)
+    try:
+        record_step(label, elapsed_ms, rss_mb=rss, step_id=step_id, **extras)
+    except Exception as e:
+        print(f"[step_timings] not recorded: {e}")
 
-
-def _emit_fail(label: str, exc: BaseException, *, step_id: Optional[str] = None) -> None:
+def _emit_fail(label: str, exc: BaseException, *, step_id: Optional[str] = None,
+               started: Optional[float] = None) -> None:
     rss = _track_peak_memory()
-    start = _timer_start_time.get()
+    start = started if started is not None else _timer_start_time.get()
     elapsed_ms = round((time.time() - start) * 1000) if start else 0
     short = str(exc)[:200]
     _emit(
@@ -276,7 +306,11 @@ def _emit_fail(label: str, exc: BaseException, *, step_id: Optional[str] = None)
         f"Failed after {elapsed_ms}ms | {type(exc).__name__}: {short} | memory usage at {rss} MB",
         step_id=step_id,
     )
-
+    try:
+        record_step(label, elapsed_ms, rss_mb=rss, step_id=step_id,
+                    status="failed", error=type(exc).__name__)
+    except Exception as e:
+        print(f"[step_timings] not recorded: {e}")
 
 def log_job_queued(
     cancer: str,
@@ -357,20 +391,21 @@ def substep_timer(
     resolved = resolve_label(substep_id, label=label)
     depth = _substep_depth.get()
     parent_label = _active_process_label.get()
+    parent_start = _timer_start_time.get()
     _substep_depth.set(depth + 1)
     try:
-        _emit_start(resolved, step_id=substep_id)
+        started = _emit_start(resolved, step_id=substep_id)
         try:
             yield
         except Exception as exc:
-            _emit_fail(resolved, exc, step_id=substep_id)
+            _emit_fail(resolved, exc, step_id=substep_id, started=started)
             raise
         else:
-            _emit_complete(resolved, step_id=substep_id)
+            _emit_complete(resolved, step_id=substep_id, started=started)
     finally:
         _substep_depth.set(depth)
         _active_process_label.set(parent_label)
-
+        _timer_start_time.set(parent_start)
 
 @contextmanager
 def process_timer(
@@ -384,24 +419,25 @@ def process_timer(
         return
 
     resolved = resolve_label(step_id, label=label)
+    prev_start = _timer_start_time.get()                       # changed
     _step_end_extra.set({})
     _step_peak_rss_mb.set(None)
     if step_id:
         _active_step_id.set(step_id)
     _active_process_label.set(resolved)
-    _emit_start(resolved, step_id=step_id)
+    started = _emit_start(resolved, step_id=step_id)           # changed
     try:
         yield
     except Exception as exc:
-        _emit_fail(resolved, exc, step_id=step_id)
+        _emit_fail(resolved, exc, step_id=step_id, started=started)
         raise
     else:
         extras = dict(_step_end_extra.get())
-        _emit_complete(resolved, step_id=step_id, **extras)
+        _emit_complete(resolved, step_id=step_id, started=started, **extras)
     finally:
         _active_step_id.set(None)
         _active_process_label.set(None)
-        _timer_start_time.set(None)
+        _timer_start_time.set(prev_start)                      # changed
         _step_peak_rss_mb.set(None)
         _step_end_extra.set({})
 
@@ -444,6 +480,8 @@ def run_timer(**run_start_kwargs: Any) -> Iterator[None]:
             short = str(run_error)[:200]
             msg = f"{msg} | failed | {type(run_error).__name__}: {short}"
         _emit(RUN_LABEL, msg)
+        record_step(RUN_LABEL, elapsed_ms, peak_mb=round(peak, 1),
+                    status=status, cancer=str(cancer), job_id=job_id)
         _active_process_label.set(None)
 
 

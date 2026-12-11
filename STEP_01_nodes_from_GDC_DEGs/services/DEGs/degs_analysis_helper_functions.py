@@ -8,6 +8,7 @@ from STEP_01_nodes_from_GDC_DEGs.services.file_paths import file_paths
 from file_paths_enum import SUPABASE_FOLDER_PATHS
 from supabase_services import supabase_storage
 from utilities.custom_exceptions import NoNodeFoundException
+import time
 
 # def get_processed_degs_file_path(cancer_type: CancerTypeEnum) -> str:
 #     """
@@ -29,6 +30,17 @@ from utilities.custom_exceptions import NoNodeFoundException
 #         raise Exception(f"Input folder for cancer type {cancer_type.value} is missing.")
 
 #     return input_folder_path
+def _read_csv_with_retry(url, attempts=5, first_wait=2):
+    """Read a CSV from a URL, retrying on network errors (waits 2, 4, 8, 16 s)."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return pd.read_csv(url, storage_options={'User-Agent': 'Mozilla/5.0'})
+        except Exception as e:
+            if attempt == attempts:
+                raise
+            wait = first_wait * 2 ** (attempt - 1)
+            logging.warning(f"Reading {url} failed (attempt {attempt}/{attempts}): {e}. Retrying in {wait}s")
+            time.sleep(wait)
 
 def filter_degs_data(
     cancer_type: CancerTypeEnum,
@@ -103,7 +115,8 @@ def filter_degs_data(
             )
             
             logging.info(f"Reading CSV from URL: {deseq2_results_file_url}")
-            df = pd.read_csv(deseq2_results_file_url, storage_options={'User-Agent':'Mozilla/5.0'})
+            df = _read_csv_with_retry(deseq2_results_file_url)
+            #df = pd.read_csv(deseq2_results_file_url, storage_options={'User-Agent':'Mozilla/5.0'})
             df.columns.values[0] = 'Gene Name'
             
             # Determine gene regulation
