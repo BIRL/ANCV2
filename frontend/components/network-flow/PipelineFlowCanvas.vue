@@ -51,10 +51,13 @@ import {
   type PipelineStepDef,
 } from "@/constants/pipelineFlow";
 import type { CreateNetworkFormType } from "@/schemas/createNetworkForm";
+import { CUSTOM_PROJECT_ID } from "@/constants/customExpressionData";
 
 const props = defineProps<{
   values: CreateNetworkFormType;
   activeStep: number | null;
+  /** After a successful submit the graph shows what was sent, read-only. */
+  submitted?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -66,6 +69,7 @@ const stepStatus = (
   step: PipelineStepDef,
   v: CreateNetworkFormType
 ): PipelineNodeStatus => {
+  if (step.number === 13 && props.submitted) return "on";
   if (step.isOn(v)) return "on";
   if (step.skippable) return "off";
   return "todo";
@@ -77,7 +81,9 @@ const stepSummary = (n: number, v: CreateNetworkFormType): string => {
     case 1:
       return v.cancerType || "";
     case 2:
-      return v.geneExpression?.degsProject || "";
+      return v.geneExpression?.degsProject === CUSTOM_PROJECT_ID
+        ? "your data"
+        : v.geneExpression?.degsProject || "";
     case 4:
       return `${v.fdaApprovedTherapies?.length ?? 0} therapies`;
     case 5:
@@ -96,7 +102,12 @@ const stepSummary = (n: number, v: CreateNetworkFormType): string => {
     case 9:
       return v.enrichmentLibraries || "";
     case 11:
-      return v.booleanModellingMethod || "";
+      return [
+        v.booleanModellingMethod,
+        v.booleanModellingProject === CUSTOM_PROJECT_ID ? "your data" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
     case 12:
       return v.userEmail || "";
     default:
@@ -105,7 +116,9 @@ const stepSummary = (n: number, v: CreateNetworkFormType): string => {
 };
 
 const activeSources = computed(() => countActiveSources(props.values));
-const enrichmentOn = computed(() => !!props.values.nodeEnrichment);
+const enrichmentOn = computed(
+  () => !!PIPELINE_STEPS.find((s) => s.number === 9)?.isOn(props.values)
+);
 
 const nodes = computed<Node[]>(() => {
   const v = props.values;
@@ -130,6 +143,7 @@ const nodes = computed<Node[]>(() => {
       status: stepStatus(step, v),
       summary: stepSummary(step.number, v),
       isActive: props.activeStep === step.number,
+      locked: !!props.submitted,
     };
     return {
       id: String(step.number),
@@ -187,6 +201,7 @@ const edges = computed<Edge[]>(() => {
 });
 
 const onNodeClick = ({ node }: NodeMouseEvent) => {
+  if (props.submitted) return;
   if (node.type === "step") emit("open-step", Number(node.id));
 };
 </script>

@@ -44,6 +44,17 @@ import BooleanModellingStep from "@/components/network-form/steps/BooleanModelli
 import ContactInformationStep from "@/components/network-form/steps/ContactInformationStep.vue";
 import ReviewStep from "@/components/network-form/steps/ReviewStep.vue";
 import PipelineFlowCanvas from "@/components/network-flow/PipelineFlowCanvas.vue";
+import ExpressionSourceSwitch, {
+  type ExpressionSource,
+} from "@/components/network-flow/ExpressionSourceSwitch.vue";
+import CustomExpressionStep from "@/components/network-flow/steps/CustomExpressionStep.vue";
+import CustomBooleanStep from "@/components/network-flow/steps/CustomBooleanStep.vue";
+import { useCustomExpressionData } from "@/composables/useCustomExpressionData";
+import {
+  CUSTOM_DATA_BACKEND_READY,
+  CUSTOM_DATA_ENDPOINT,
+} from "@/constants/customExpressionData";
+import { buildCustomDataSubmission } from "@/utilities/networkFlowSubmission";
 import ViewToggle from "@/components/network-flow/ViewToggle.vue";
 import {
   createNetworkFormSchema,
@@ -107,6 +118,43 @@ const {
 } = usePanels();
 
 const formSteps: FormStep[] = createFormSteps();
+
+// ---- Expression data source: TCGA project or the user's own upload ----
+const expressionSource = ref<ExpressionSource>("tcga");
+const customData = useCustomExpressionData();
+
+// Switching source invalidates whatever DEGs / Boolean modelling were set to,
+// because a TCGA project and an upload are not interchangeable.
+watch(expressionSource, () => {
+  for (const [field, value] of Object.entries(getPipelineStep(2)?.offValues ?? {})) {
+    form.setFieldValue(field as any, value as any);
+  }
+  form.setFieldValue("booleanModelling", false);
+  form.setFieldValue("booleanModellingProject", "");
+  form.setFieldValue("booleanModellingMethod", "");
+  for (const n of [2, 11]) {
+    const step = formStep(n);
+    step.validated = false;
+    step.skipped = false;
+  }
+});
+
+// Extra rules that only apply to uploaded data.
+const customBlockers = (values: CreateNetworkFormType): string[] => {
+  if (expressionSource.value !== "custom") return [];
+  const usesUpload = !!values.geneExpression?.enabled || !!values.booleanModelling;
+  if (!usesUpload) return [];
+  const blockers: string[] = [];
+  if (!customData.isReady()) {
+    blockers.push("Upload valid counts and metadata files (step 2).");
+  }
+  if (!CUSTOM_DATA_BACKEND_READY) {
+    blockers.push(
+      "Submitting uploaded data needs the backend upload endpoint, which isn't built yet."
+    );
+  }
+  return blockers;
+};
 const formStep = (n: number) => formSteps.find((s) => s.number === n)!;
 
 // ---- Which step is open in the side panel ----
@@ -118,7 +166,21 @@ const panelOpen = computed({
   },
 });
 
+// Lists for steps 2, 4, 8 and 11 are fetched once, when the cancer type is
+// chosen. If that request failed, try again when the user opens the step,
+// so a temporary backend error does not stick until the cancer type changes.
+const retryFailedLists = (n: number) => {
+  const cancerType = form.values.cancerType;
+  if (!cancerType) return;
+  if (n === 2 && degsError.value) fetchDegsProjects(cancerType);
+  if (n === 4 && fdaError.value) fetchFDATherapiesWithDrugs(cancerType);
+  if (n === 8 && panelsError.value) fetchPanels(cancerType);
+  if (n === 11 && booleanError.value) fetchBooleanModellingProjects(cancerType);
+};
+
 const openStep = (n: number) => {
+  if (submittedJob.value) return;
+  retryFailedLists(n);
   const step = formSteps.find((s) => s.number === n);
   if (step) step.visited = true;
   activeStep.value = n;
@@ -126,10 +188,13 @@ const openStep = (n: number) => {
 
 const handleNext = () => {
   if (activeStep.value === null) return;
-  const step = formStep(activeStep.value);
+  const current = activeStep.value;
+  const step = formStep(current);
   step.validated = true;
   step.skipped = false;
-  activeStep.value = null;
+  // Move on to the next step, like the classic form. Close after the last one.
+  if (current < formSteps.length) openStep(current + 1);
+  else activeStep.value = null;
 };
 
 const handleSkip = () => {
@@ -149,6 +214,7 @@ const handlePrev = () => {
 // Switching a node off on the canvas applies the same values as that
 // step's own "Skip" button.
 const turnOffStep = (n: number) => {
+  if (submittedJob.value) return;
   const def = getPipelineStep(n);
   if (!def?.skippable || !def.offValues) return;
   for (const [field, value] of Object.entries(def.offValues)) {
@@ -161,16 +227,25 @@ const turnOffStep = (n: number) => {
 
 // ---- Summary for the header ----
 const activeSources = computed(() => countActiveSources(form.values));
-const blockers = computed(() => getSubmitBlockers(form.values));
+const blockers = computed(() => [
+  ...getSubmitBlockers(form.values),
+  ...customBlockers(form.values),
+]);
+const enrichmentOn = computed(() => !!getPipelineStep(9)?.isOn(form.values));
 
 // ---- Submission (same endpoint and payload as the classic form) ----
+// After a successful submit we keep the graph as a read-only record of what
+// was sent, instead of wiping it like the classic form does.
+const submittedJob = ref<{ cancerType: string; email: string; at: Date } | null>(
+  null
+);
 const showSubmitDialog = ref(false);
 const submissionStatus = ref<"success" | "error" | null>(null);
 const errorMessage = ref("");
 const isSubmitting = ref(false);
 
 const onSubmit = form.handleSubmit(async (values) => {
-  const currentBlockers = getSubmitBlockers(values);
+  const currentBlockers = [...getSubmitBlockers(values), ...customBlockers(values)];
   if (currentBlockers.length > 0) {
     submissionStatus.value = "error";
     errorMessage.value = currentBlockers.join(" ");
@@ -181,18 +256,34 @@ const onSubmit = form.handleSubmit(async (values) => {
   try {
     isSubmitting.value = true;
     const config = useRuntimeConfig();
-    const response = await fetch(
-      `${config.public.NUXT_PUBLIC_API_HOST}/Create-Network/network-create`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", accept: "*/*" },
-        body: JSON.stringify(transformNetworkFormData(values)),
-      }
-    );
+    const usesUpload =
+      expressionSource.value === "custom" &&
+      (!!values.geneExpression?.enabled || !!values.booleanModelling);
+    const response = usesUpload
+      ? // Multipart: the browser sets the Content-Type boundary itself.
+        await fetch(`${config.public.NUXT_PUBLIC_API_HOST}${CUSTOM_DATA_ENDPOINT}`, {
+          method: "POST",
+          headers: { accept: "*/*" },
+          body: buildCustomDataSubmission(values, customData),
+        })
+      : await fetch(
+          `${config.public.NUXT_PUBLIC_API_HOST}/Create-Network/network-create`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", accept: "*/*" },
+            body: JSON.stringify(transformNetworkFormData(values)),
+          }
+        );
     if (!response.ok) {
       throw new Error(`Request failed with status: ${response.status}`);
     }
     submissionStatus.value = "success";
+    submittedJob.value = {
+      cancerType: values.cancerType,
+      email: values.userEmail,
+      at: new Date(),
+    };
+    activeStep.value = null;
     showSubmitDialog.value = true;
   } catch (error) {
     console.error("Submission error:", error);
@@ -214,15 +305,18 @@ const resetSteps = () => {
 };
 
 const handleSubmitDialogClose = () => {
-  const succeeded = submissionStatus.value === "success";
   showSubmitDialog.value = false;
-  if (succeeded) {
-    form.resetForm();
-    resetSteps();
-    activeStep.value = null;
-  }
   submissionStatus.value = null;
   errorMessage.value = "";
+};
+
+const startNewNetwork = () => {
+  submittedJob.value = null;
+  customData.reset();
+  expressionSource.value = "tcga";
+  form.resetForm();
+  resetSteps();
+  activeStep.value = null;
 };
 
 // ---- Cancer type change: same behaviour as the classic form ----
@@ -285,17 +379,33 @@ watch(
               <strong>{{ activeSources }} / {{ SOURCE_STEPS.length }}</strong>
             </span>
             <span>
+              Expression data:
+              <strong>{{ expressionSource === "custom" ? "your upload" : "TCGA" }}</strong>
+            </span>
+            <span>
               Node enrichment:
-              <strong>{{ form.values.nodeEnrichment ? "on" : "skipped" }}</strong>
+              <strong>{{ enrichmentOn ? "on" : "off" }}</strong>
             </span>
           </div>
-          <Button type="button" @click="openStep(13)">
+          <Button v-if="submittedJob" type="button" variant="outline" @click="startNewNetwork">
+            Start a new network
+          </Button>
+          <Button v-else type="button" @click="openStep(13)">
             Review &amp; submit
           </Button>
         </div>
 
         <div
-          v-if="blockers.length > 0"
+          v-if="submittedJob"
+          class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800"
+        >
+          <span class="font-medium">Submitted.</span>
+          This is the pipeline you sent for {{ submittedJob.cancerType }} at
+          {{ submittedJob.at.toLocaleTimeString() }}. Results will be emailed to
+          {{ submittedJob.email }}. The graph is read-only now.
+        </div>
+        <div
+          v-else-if="blockers.length > 0"
           class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800"
         >
           <span class="font-medium">Before you can submit:</span>
@@ -310,6 +420,7 @@ watch(
             <PipelineFlowCanvas
               :values="form.values"
               :active-step="activeStep"
+              :submitted="!!submittedJob"
               @open-step="openStep"
               @turn-off="turnOffStep"
             />
@@ -349,9 +460,15 @@ watch(
         </SheetDescription>
         <form
           v-if="activeStep !== null"
-          class="h-full p-4 pt-12"
+          class="flex h-full flex-col gap-3 p-4 pt-12"
           @submit="onSubmit"
         >
+          <ExpressionSourceSwitch
+            v-if="activeStep === 2 || activeStep === 11"
+            v-model="expressionSource"
+            class="shrink-0"
+          />
+          <div class="min-h-0 flex-1">
           <CancerTypeStep
             v-if="activeStep === 1"
             :form="form"
@@ -360,8 +477,17 @@ watch(
             @next="handleNext"
             @skip="handleSkip"
           />
+          <CustomExpressionStep
+            v-if="activeStep === 2 && expressionSource === 'custom'"
+            :form="form"
+            :form-steps="formStep(2)"
+            :data="customData"
+            @prev="handlePrev"
+            @next="handleNext"
+            @skip="handleSkip"
+          />
           <GeneExpressionStep
-            v-if="activeStep === 2"
+            v-if="activeStep === 2 && expressionSource === 'tcga'"
             :form="form"
             :form-steps="formStep(2)"
             :degs-projects="degsProjects"
@@ -441,8 +567,16 @@ watch(
             @next="handleNext"
             @skip="handleSkip"
           />
+          <CustomBooleanStep
+            v-if="activeStep === 11 && expressionSource === 'custom'"
+            :form="form"
+            :form-steps="formStep(11)"
+            :data="customData"
+            @prev="handlePrev"
+            @next="handleNext"
+          />
           <BooleanModellingStep
-            v-if="activeStep === 11"
+            v-if="activeStep === 11 && expressionSource === 'tcga'"
             :form="form"
             :boolean-modelling-project="booleanModellingProjects"
             :projects-pending="booleanPending"
@@ -468,6 +602,7 @@ watch(
             :form-steps="formStep(13)"
             @prev="handlePrev"
           />
+          </div>
         </form>
       </SheetContent>
     </Sheet>
