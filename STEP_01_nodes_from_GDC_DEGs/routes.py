@@ -26,6 +26,7 @@ from enums import CancerTypeEnum
 from utils import create_csv_zip_response
 from STEP_01_nodes_from_GDC_DEGs.services.DEGs.processing_tsv_for_metadata_countsdata import process_tsv_data_files
 from STEP_01_nodes_from_GDC_DEGs.services.DEGs.directory_config import DirectoryConfig
+from STEP_01_nodes_from_GDC_DEGs.services.Custom_Data import custom_upload_service as custom_uploads
 
 # Define the router for therapeutically targetable nodes
 router = APIRouter(
@@ -231,4 +232,86 @@ async def process_tsv_files(request: ProcessTsvFilesRequest):
 
 class CancerTypeRequest(BaseModel):
     cancer_type: CancerTypeEnum
+
+
+# ---------------------------------------------------------------------------
+# Custom RNA-seq uploads (counts + metadata) used instead of a TCGA project.
+# A successful upload returns project_id "custom:<upload_id>", which can be
+# passed to /process-degs/ (project_id list) and to Boolean modelling.
+# ---------------------------------------------------------------------------
+
+CUSTOM_UPLOAD_MAX_BYTES = int(os.environ.get("CUSTOM_UPLOAD_MAX_MB", "500")) * 1024 * 1024
+
+
+@router.get("/custom-data-templates/{kind}")
+async def download_custom_data_template(kind: str):
+    """Download the counts or metadata template."""
+    names = {"counts": "counts_template.csv", "metadata": "metadata_template.csv"}
+    if kind not in names:
+        raise HTTPException(status_code=404, detail="Template must be 'counts' or 'metadata'")
+    path = os.path.join(custom_uploads.TEMPLATES_DIR, names[kind])
+    return FileResponse(path, media_type="text/csv", filename=names[kind])
+
+
+@router.post("/custom-data/upload")
+async def upload_custom_data(
+    counts_file: UploadFile = File(...),
+    metadata_file: UploadFile = File(...),
+    allow_round: bool = False,
+):
+    """Validate and store a user's counts + metadata.
+
+    200: upload accepted; use the returned project_id in later steps.
+    422: validation failed; 'report.errors' says why. Nothing is stored.
+    """
+    counts_bytes = await counts_file.read()
+    metadata_bytes = await metadata_file.read()
+    if len(counts_bytes) + len(metadata_bytes) > CUSTOM_UPLOAD_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Files are larger than the upload limit")
+
+    try:
+        upload_id, report = custom_uploads.save_upload(
+            counts_bytes, counts_file.filename,
+            metadata_bytes, metadata_file.filename,
+            allow_round=allow_round,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"An error occurred while checking the files: {str(e)}")
+
+    if upload_id is None:
+        return JSONResponse(status_code=422, content={"status": "invalid", "report": report})
+
+    info = report.get("info", {})
+    return JSONResponse(content={
+        "status": "accepted",
+        "upload_id": upload_id,
+        "project_id": custom_uploads.project_id_for(upload_id),
+        "tumor_samples": info.get("tumor_samples", 0),
+        "normal_samples": info.get("normal_samples", 0),
+        "boolean_allowed": report.get("boolean_allowed", False),
+        "report": report,
+    })
+
+
+@router.get("/custom-data/{upload_id}")
+async def get_custom_data(upload_id: str):
+    """Return the stored validation report for an upload."""
+    try:
+        return JSONResponse(content=custom_uploads.get_upload_info(upload_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload id")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Upload not found")
+
+
+@router.delete("/custom-data/{upload_id}")
+async def delete_custom_data(upload_id: str):
+    """Delete an upload and everything derived from it."""
+    try:
+        deleted = custom_uploads.delete_upload(upload_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload id")
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return JSONResponse(content={"status": "deleted", "upload_id": upload_id})
 

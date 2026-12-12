@@ -1,0 +1,7 @@
+sample_id,condition,batch
+S01,tumor,1
+S02,tumor,1
+S03,tumor,2
+S04,normal,1
+S05,normal,2
+S06,normal,2

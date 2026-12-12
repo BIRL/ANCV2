@@ -5,7 +5,7 @@
     description="Learn Boolean rules from the tumor samples in your uploaded counts, instead of a TCGA project."
   >
     <!-- No valid upload yet: upload here (same files as step 2) -->
-    <template v-if="!data.state.report?.ok">
+    <template v-if="!data.isUploaded()">
       <p class="text-sm text-muted-foreground">
         Upload your counts and metadata here, or in step 2. Both steps use the
         same files.
@@ -13,18 +13,31 @@
       <CustomDataUploader :data="data" />
     </template>
 
-    <ErrorAlert
-      v-else-if="!data.state.report.booleanAllowed"
-      title="Not enough tumor samples"
-      :error="`Boolean modelling needs at least ${BOOLEAN_MIN_TUMOR_SAMPLES_BLOCK} tumor samples. Your data has ${data.state.report.summary?.tumorSamples ?? 0}.`"
-    />
+    <div v-else-if="!data.state.upload?.boolean_allowed" class="space-y-4">
+      <ErrorAlert
+        title="Not enough tumor samples for Boolean modelling"
+        :error="`Boolean rules are learned from tumor samples only, and learning them reliably needs at least ${BOOLEAN_MIN_TUMOR_SAMPLES_BLOCK}. Your upload has ${data.state.upload?.tumor_samples ?? 0}. Your data can still be used for the DEGs in step 2.`"
+      />
+      <div class="rounded-md border bg-slate-50 px-4 py-3 text-sm">
+        <p>
+          Boolean modelling is a required step, so it needs a TCGA project
+          instead. The network will then use DEGs from your patients and logic
+          rules learned from TCGA patients of the same cancer type.
+        </p>
+        <Button type="button" class="mt-3" @click="emit('use-tcga')">
+          Use a TCGA project for Boolean modelling
+        </Button>
+      </div>
+    </div>
 
     <div v-else class="flex flex-col gap-y-4">
       <div class="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm">
-        Using <strong>{{ data.state.report.summary?.tumorSamples }}</strong> tumor
-        samples from {{ data.state.countsFile?.name }}.
+        Using {{ data.state.countsFile?.name }} +
+        {{ data.state.metadataFile?.name }}
+        (<strong>{{ data.state.upload?.tumor_samples }}</strong> tumor samples,
+        already uploaded).
         <span
-          v-if="(data.state.report.summary?.tumorSamples ?? 0) < BOOLEAN_MIN_TUMOR_SAMPLES_WARN"
+          v-if="(data.state.upload?.tumor_samples ?? 0) < BOOLEAN_MIN_TUMOR_SAMPLES_WARN"
           class="block text-amber-800"
         >
           Fewer than {{ BOOLEAN_MIN_TUMOR_SAMPLES_WARN }} samples: the learned rules may be unreliable.
@@ -81,7 +94,11 @@
 
     <template #footer>
       <StepNavigation
-        :show-next="!!data.state.report?.booleanAllowed"
+        :show-next="
+          !!data.state.report?.ok &&
+          !data.state.uploading &&
+          (!data.isUploaded() || !!data.state.upload?.boolean_allowed)
+        "
         :show-skip="false"
         :show-prev="true"
         @prev="emit('prev')"
@@ -99,6 +116,7 @@ import StepNavigation from "@/components/network-form/StepNavigation.vue";
 import ErrorAlert from "@/components/shared/ErrorAlert.vue";
 import CustomDataUploader from "../CustomDataUploader.vue";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   FormControl,
@@ -110,7 +128,6 @@ import {
 } from "@/components/ui/form";
 import { useBooleanModellingMethods } from "@/components/networkVisualization/cytoscape/composables/useBooleanModellingMethods";
 import {
-  CUSTOM_PROJECT_ID,
   BOOLEAN_MIN_TUMOR_SAMPLES_BLOCK,
   BOOLEAN_MIN_TUMOR_SAMPLES_WARN,
 } from "@/constants/customExpressionData";
@@ -126,6 +143,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "prev"): void;
   (e: "next"): void;
+  (e: "use-tcga"): void;
 }>();
 
 const {
@@ -142,9 +160,16 @@ onMounted(() => {
 });
 
 const handleNext = async () => {
-  if (!props.data.state.report?.booleanAllowed) return;
+  // If step 2 was skipped, the files are uploaded here; otherwise this
+  // returns the upload from step 2 without sending the files again.
+  const wasUploaded = props.data.isUploaded();
+  const upload = await props.data.ensureUploaded();
+  if (!upload || !upload.boolean_allowed) return;
+  // First upload happened just now: show the method choice before moving on.
+  if (!wasUploaded) return;
+
   props.form.setFieldValue("booleanModelling", true);
-  props.form.setFieldValue("booleanModellingProject", CUSTOM_PROJECT_ID);
+  props.form.setFieldValue("booleanModellingProject", upload.project_id);
   const result = await props.form.validateField("booleanModellingMethod");
   if (result.valid) emit("next");
 };
