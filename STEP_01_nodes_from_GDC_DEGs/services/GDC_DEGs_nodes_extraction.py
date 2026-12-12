@@ -5,6 +5,8 @@ from typing import List, Tuple
 import logging
 from enums import CancerTypeEnum
 from STEP_01_nodes_from_GDC_DEGs.services.DEGs.degs_analysis_helper_functions import filter_degs_data, generate_summary_statistics
+from STEP_01_nodes_from_GDC_DEGs.services.Custom_Data.custom_upload_service import is_custom_project, custom_degs
+from utilities.custom_exceptions import NoNodeFoundException
 
 # Function to get the path to the input folder based on the cancer type
 def get_input_folder_path(cancer_type_enum: CancerTypeEnum) -> str:
@@ -106,14 +108,28 @@ def generate_processed_DEGs_result_df(
         # Get the processed DEGs file path for the specified cancer type
         #processed_degs_folder_path = get_processed_degs_folder_path(cancer_type)
 
-        # Read and filter the DEGs data
-        detailed_df = filter_degs_data(
-            cancer_type,
-            project_ids,
-            min_log2FoldChange,
-            max_log2FoldChange,
-            pvalue
-        )
+        # Projects named "custom:<upload_id>" are user uploads; the rest are TCGA
+        custom_ids = [p for p in (project_ids or []) if is_custom_project(p)]
+        gdc_ids = [p for p in (project_ids or []) if not is_custom_project(p)]
+
+        frames = []
+        if gdc_ids or not custom_ids:
+            try:
+                # Read and filter the DEGs data
+                frames.append(filter_degs_data(
+                    cancer_type,
+                    gdc_ids,
+                    min_log2FoldChange,
+                    max_log2FoldChange,
+                    pvalue
+                ))
+            except NoNodeFoundException:
+                if not custom_ids:
+                    raise
+        if custom_ids:
+            frames.append(custom_degs(custom_ids, min_log2FoldChange, max_log2FoldChange, pvalue))
+
+        detailed_df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
         # Generate summary statistics
         summary_df = generate_summary_statistics(detailed_df)

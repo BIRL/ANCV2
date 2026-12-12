@@ -51,7 +51,7 @@ import {
   type PipelineStepDef,
 } from "@/constants/pipelineFlow";
 import type { CreateNetworkFormType } from "@/schemas/createNetworkForm";
-import { CUSTOM_PROJECT_ID } from "@/constants/customExpressionData";
+import { isCustomProjectId } from "@/constants/customExpressionData";
 
 const props = defineProps<{
   values: CreateNetworkFormType;
@@ -81,7 +81,7 @@ const stepSummary = (n: number, v: CreateNetworkFormType): string => {
     case 1:
       return v.cancerType || "";
     case 2:
-      return v.geneExpression?.degsProject === CUSTOM_PROJECT_ID
+      return isCustomProjectId(v.geneExpression?.degsProject)
         ? "your data"
         : v.geneExpression?.degsProject || "";
     case 4:
@@ -104,7 +104,7 @@ const stepSummary = (n: number, v: CreateNetworkFormType): string => {
     case 11:
       return [
         v.booleanModellingMethod,
-        v.booleanModellingProject === CUSTOM_PROJECT_ID ? "your data" : "",
+        isCustomProjectId(v.booleanModellingProject) ? "your data" : "",
       ]
         .filter(Boolean)
         .join(" · ");

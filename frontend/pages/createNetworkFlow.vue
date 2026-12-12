@@ -50,11 +50,7 @@ import ExpressionSourceSwitch, {
 import CustomExpressionStep from "@/components/network-flow/steps/CustomExpressionStep.vue";
 import CustomBooleanStep from "@/components/network-flow/steps/CustomBooleanStep.vue";
 import { useCustomExpressionData } from "@/composables/useCustomExpressionData";
-import {
-  CUSTOM_DATA_BACKEND_READY,
-  CUSTOM_DATA_ENDPOINT,
-} from "@/constants/customExpressionData";
-import { buildCustomDataSubmission } from "@/utilities/networkFlowSubmission";
+import { isCustomProjectId } from "@/constants/customExpressionData";
 import ViewToggle from "@/components/network-flow/ViewToggle.vue";
 import {
   createNetworkFormSchema,
@@ -119,42 +115,80 @@ const {
 
 const formSteps: FormStep[] = createFormSteps();
 
-// ---- Expression data source: TCGA project or the user's own upload ----
-const expressionSource = ref<ExpressionSource>("tcga");
+// ---- Expression data source, chosen separately for step 2 and step 11 ----
+// Both default to TCGA. Both share one upload (one project_id).
+const degsSource = ref<ExpressionSource>("tcga");
+const booleanSource = ref<ExpressionSource>("tcga");
 const customData = useCustomExpressionData();
 
-// Switching source invalidates whatever DEGs / Boolean modelling were set to,
-// because a TCGA project and an upload are not interchangeable.
-watch(expressionSource, () => {
-  for (const [field, value] of Object.entries(getPipelineStep(2)?.offValues ?? {})) {
-    form.setFieldValue(field as any, value as any);
-  }
+const resetBooleanFields = () => {
   form.setFieldValue("booleanModelling", false);
   form.setFieldValue("booleanModellingProject", "");
   form.setFieldValue("booleanModellingMethod", "");
-  for (const n of [2, 11]) {
-    const step = formStep(n);
-    step.validated = false;
-    step.skipped = false;
+  formStep(11).validated = false;
+  formStep(11).skipped = false;
+};
+
+// Switching a source clears that step, because a TCGA project and an upload
+// are not interchangeable. Choosing a source for DEGs also preselects it for
+// Boolean modelling; the user can change step 11 on its own afterwards.
+watch(degsSource, (source) => {
+  for (const [field, value] of Object.entries(getPipelineStep(2)?.offValues ?? {})) {
+    form.setFieldValue(field as any, value as any);
   }
+  formStep(2).validated = false;
+  formStep(2).skipped = false;
+  if (booleanSource.value !== source) booleanSource.value = source;
+  else resetBooleanFields();
 });
+watch(booleanSource, resetBooleanFields);
+
+// The shared TCGA Boolean step copies the DEG project into the Boolean
+// project on mount. With uploaded DEGs that would copy "custom:<id>" into a
+// TCGA step, so undo it.
+watch(
+  () => form.values.booleanModellingProject,
+  (project) => {
+    if (booleanSource.value === "tcga" && isCustomProjectId(project)) {
+      form.setFieldValue("booleanModellingProject", "");
+    }
+  }
+);
 
 // Extra rules that only apply to uploaded data.
 const customBlockers = (values: CreateNetworkFormType): string[] => {
-  if (expressionSource.value !== "custom") return [];
-  const usesUpload = !!values.geneExpression?.enabled || !!values.booleanModelling;
-  if (!usesUpload) return [];
-  const blockers: string[] = [];
-  if (!customData.isReady()) {
-    blockers.push("Upload valid counts and metadata files (step 2).");
+  const degsUseUpload = degsSource.value === "custom" && !!values.geneExpression?.enabled;
+  const booleanUsesUpload = booleanSource.value === "custom";
+  if (!degsUseUpload && !booleanUsesUpload) return [];
+  if (!customData.isUploaded()) {
+    return ["Upload your counts and metadata files (click Next on step 2 or 11)."];
   }
-  if (!CUSTOM_DATA_BACKEND_READY) {
-    blockers.push(
-      "Submitting uploaded data needs the backend upload endpoint, which isn't built yet."
-    );
+  if (booleanUsesUpload && !customData.state.upload?.boolean_allowed) {
+    return [
+      "Your upload has fewer than 10 tumor samples. Choose a TCGA project for Boolean modelling (step 11).",
+    ];
   }
-  return blockers;
+  return [];
 };
+
+// If the user picks different files after uploading, the stored project id
+// no longer matches. Switch DEGs / Boolean modelling off so they confirm again.
+watch(
+  () => customData.state.upload?.project_id ?? null,
+  (projectId) => {
+    if (projectId) return;
+    if (isCustomProjectId(form.values.geneExpression?.degsProject)) {
+      form.setFieldValue("geneExpression.degsProject", "");
+      form.setFieldValue("geneExpression.enabled", false);
+      formStep(2).validated = false;
+    }
+    if (isCustomProjectId(form.values.booleanModellingProject)) {
+      form.setFieldValue("booleanModellingProject", "");
+      form.setFieldValue("booleanModelling", false);
+      formStep(11).validated = false;
+    }
+  }
+);
 const formStep = (n: number) => formSteps.find((s) => s.number === n)!;
 
 // ---- Which step is open in the side panel ----
@@ -256,24 +290,17 @@ const onSubmit = form.handleSubmit(async (values) => {
   try {
     isSubmitting.value = true;
     const config = useRuntimeConfig();
-    const usesUpload =
-      expressionSource.value === "custom" &&
-      (!!values.geneExpression?.enabled || !!values.booleanModelling);
-    const response = usesUpload
-      ? // Multipart: the browser sets the Content-Type boundary itself.
-        await fetch(`${config.public.NUXT_PUBLIC_API_HOST}${CUSTOM_DATA_ENDPOINT}`, {
-          method: "POST",
-          headers: { accept: "*/*" },
-          body: buildCustomDataSubmission(values, customData),
-        })
-      : await fetch(
-          `${config.public.NUXT_PUBLIC_API_HOST}/Create-Network/network-create`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", accept: "*/*" },
-            body: JSON.stringify(transformNetworkFormData(values)),
-          }
-        );
+    // Same endpoint and payload for TCGA and uploaded data. For uploads,
+    // degs_project / boolean_modelling_project hold the "custom:<id>" that
+    // the upload step returned.
+    const response = await fetch(
+      `${config.public.NUXT_PUBLIC_API_HOST}/Create-Network/network-create`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", accept: "*/*" },
+        body: JSON.stringify(transformNetworkFormData(values)),
+      }
+    );
     if (!response.ok) {
       throw new Error(`Request failed with status: ${response.status}`);
     }
@@ -313,7 +340,8 @@ const handleSubmitDialogClose = () => {
 const startNewNetwork = () => {
   submittedJob.value = null;
   customData.reset();
-  expressionSource.value = "tcga";
+  degsSource.value = "tcga";
+  booleanSource.value = "tcga";
   form.resetForm();
   resetSteps();
   activeStep.value = null;
@@ -380,7 +408,10 @@ watch(
             </span>
             <span>
               Expression data:
-              <strong>{{ expressionSource === "custom" ? "your upload" : "TCGA" }}</strong>
+              <strong>
+                DEGs {{ degsSource === "custom" ? "your upload" : "TCGA" }} ·
+                Boolean {{ booleanSource === "custom" ? "your upload" : "TCGA" }}
+              </strong>
             </span>
             <span>
               Node enrichment:
@@ -464,8 +495,15 @@ watch(
           @submit="onSubmit"
         >
           <ExpressionSourceSwitch
-            v-if="activeStep === 2 || activeStep === 11"
-            v-model="expressionSource"
+            v-if="activeStep === 2"
+            v-model="degsSource"
+            step="degs"
+            class="shrink-0"
+          />
+          <ExpressionSourceSwitch
+            v-if="activeStep === 11"
+            v-model="booleanSource"
+            step="boolean"
             class="shrink-0"
           />
           <div class="min-h-0 flex-1">
@@ -478,7 +516,7 @@ watch(
             @skip="handleSkip"
           />
           <CustomExpressionStep
-            v-if="activeStep === 2 && expressionSource === 'custom'"
+            v-if="activeStep === 2 && degsSource === 'custom'"
             :form="form"
             :form-steps="formStep(2)"
             :data="customData"
@@ -487,7 +525,7 @@ watch(
             @skip="handleSkip"
           />
           <GeneExpressionStep
-            v-if="activeStep === 2 && expressionSource === 'tcga'"
+            v-if="activeStep === 2 && degsSource === 'tcga'"
             :form="form"
             :form-steps="formStep(2)"
             :degs-projects="degsProjects"
@@ -568,15 +606,16 @@ watch(
             @skip="handleSkip"
           />
           <CustomBooleanStep
-            v-if="activeStep === 11 && expressionSource === 'custom'"
+            v-if="activeStep === 11 && booleanSource === 'custom'"
             :form="form"
             :form-steps="formStep(11)"
             :data="customData"
             @prev="handlePrev"
             @next="handleNext"
+            @use-tcga="booleanSource = 'tcga'"
           />
           <BooleanModellingStep
-            v-if="activeStep === 11 && expressionSource === 'tcga'"
+            v-if="activeStep === 11 && booleanSource === 'tcga'"
             :form="form"
             :boolean-modelling-project="booleanModellingProjects"
             :projects-pending="booleanPending"

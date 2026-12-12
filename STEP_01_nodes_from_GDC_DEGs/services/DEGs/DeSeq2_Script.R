@@ -5,10 +5,13 @@ metadata_file <- args[2]
 output_file <- args[3]
 
 # Load DESeq2 package
-if (!requireNamespace("BiocManager", quietly = TRUE))
-  install.packages("BiocManager")
-BiocManager::install("DESeq2", force = TRUE)
-library(DESeq2)
+# Install DESeq2 only if it is missing. (It used to reinstall on every run.)
+if (!requireNamespace("DESeq2", quietly = TRUE)) {
+  if (!requireNamespace("BiocManager", quietly = TRUE))
+    install.packages("BiocManager", repos = "https://cloud.r-project.org")
+  BiocManager::install("DESeq2", ask = FALSE, update = FALSE)
+}
+suppressPackageStartupMessages(library(DESeq2))
 
 # Read count data
 countData <- read.csv(counts_data_file, row.names = 1)

@@ -13,6 +13,7 @@ from file_paths_enum import SUPABASE_FOLDER_PATHS
 from supabase_services import supabase_storage
 from utilities import utils
 from utilities.pipeline_telemetry import log_checkpoint
+from STEP_01_nodes_from_GDC_DEGs.services.Custom_Data.custom_upload_service import is_custom_project, boolean_matrix_for_project
 from enums import CancerTypeEnum
 import urllib.error
 
@@ -180,6 +181,18 @@ async def create_sample_data_matrix(
     Create a sample data matrix for a given cancer type and sample type
     """
     try:
+        # User upload: build the matrix from the uploaded counts, no GDC files needed
+        if is_custom_project(project_id):
+            sample_data_matix = boolean_matrix_for_project(project_id)
+            log_checkpoint(
+                "11_sample_matrix",
+                msg="sample_matrix_custom",
+                samples=sample_data_matix.shape[0],
+                genes=sample_data_matix.shape[1],
+                project_id=project_id,
+            )
+            return sample_data_matix
+
         cancer_type_dir = f"{extracted_files_path.value}/{cancer_type.value}"
         list_of_files = supabase_storage.search_file_in_dir("Files",cancer_type_dir, "gdc_sample_sheet")
         

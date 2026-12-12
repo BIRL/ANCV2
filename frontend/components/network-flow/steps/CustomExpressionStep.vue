@@ -52,7 +52,7 @@
 
     <template #footer>
       <StepNavigation
-        :show-next="!!data.state.report?.ok"
+        :show-next="!!data.state.report?.ok && !data.state.uploading"
         :show-skip="true"
         :show-prev="true"
         @prev="emit('prev')"
@@ -79,7 +79,6 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
-import { CUSTOM_PROJECT_ID } from "@/constants/customExpressionData";
 import type { CustomExpressionData } from "@/composables/useCustomExpressionData";
 import type { FormStep } from "@/types/stepTypes";
 
@@ -97,10 +96,14 @@ const emit = defineEmits<{
 
 const handleNext = async () => {
   if (!props.data.isReady()) return;
-  // The existing schema requires a project when DEGs are on; the marker
-  // tells the backend to use the uploaded files instead of a GDC project.
+  // Upload now, so the server's check (gene mapping, labels) is shown while
+  // the user is still on this step. Same files again = no second upload.
+  const upload = await props.data.ensureUploaded();
+  if (!upload) return; // errors are shown by CustomDataUploader
+
+  // The server's project id goes where a TCGA project id normally goes.
   props.form.setFieldValue("geneExpression.enabled", true);
-  props.form.setFieldValue("geneExpression.degsProject", CUSTOM_PROJECT_ID);
+  props.form.setFieldValue("geneExpression.degsProject", upload.project_id);
   const valid = await validateMultipleFields(props.form, [
     "geneExpression.degsProject",
     "geneExpression.minLog2FoldChange",
